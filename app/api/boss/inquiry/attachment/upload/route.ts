@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireProxyApiKey } from "@/lib/proxyAuth";
+import { buildRmsEsaAuthHeader, resolveRmsShop } from "@/lib/rmsShop";
 
 // 問い合わせ返信に添付するファイルを楽天へ登録する。
 // 楽天側の制限（inquirymngapi.attachment.post）:
@@ -27,16 +28,6 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   pdf: "application/pdf",
 };
 
-function buildEsaAuthHeader(): string {
-  const serviceSecret = process.env.RAKUTEN_SERVICE_SECRET?.trim();
-  const licenseKey = process.env.RAKUTEN_LICENSE_KEY?.trim();
-  if (!serviceSecret) throw new Error("RAKUTEN_SERVICE_SECRET is not set");
-  if (!licenseKey) throw new Error("RAKUTEN_LICENSE_KEY is not set");
-  return (
-    "ESA " +
-    Buffer.from(`${serviceSecret}:${licenseKey}`, "utf-8").toString("base64")
-  );
-}
 
 
 export async function POST(req: NextRequest) {
@@ -44,10 +35,14 @@ export async function POST(req: NextRequest) {
   if (denied) return denied;
 
   let file: File | null = null;
+  // 店舗の指定（任意・フォームの shopId=442956）。指定なしは既定の店舗で今までと同じ
+  let shopIdRaw: unknown = undefined;
   try {
     const form = await req.formData();
     const value = form.get("file");
     if (value instanceof File) file = value;
+    const shopValue = form.get("shopId");
+    if (shopValue !== null) shopIdRaw = shopValue; // File が来た場合は invalid_shop になる
   } catch {
     return NextResponse.json(
       { ok: false, reason: "multipart/form-data で file を送ってください" },
@@ -58,6 +53,10 @@ export async function POST(req: NextRequest) {
   if (!file) {
     return NextResponse.json({ ok: false, reason: "file is required" }, { status: 400 });
   }
+
+  const selected = resolveRmsShop(shopIdRaw);
+  if (!selected.ok) return selected.response;
+  const shop = selected.shop;
 
   // 楽天へ送る前に、こちらで弾ける不備は先に返す（楽天のエラーは分かりにくいため）
   const name = file.name ?? "";
@@ -113,7 +112,7 @@ export async function POST(req: NextRequest) {
     res = await fetch(RAKUTEN_EP_ATTACHMENT, {
       method: "POST",
       headers: {
-        Authorization: buildEsaAuthHeader(),
+        Authorization: buildRmsEsaAuthHeader(shop),
         Accept: "*/*",
         // 楽天のサンプルに合わせて User-Agent を明示する。
         // アップロードは別のWAFルールに当たることがあるため。
@@ -131,7 +130,7 @@ export async function POST(req: NextRequest) {
   }
 
   const text = await res.text();
-  console.log(`[rakuten-attachment] status=${res.status} name=${name} size=${file.size} body=${text.slice(0, 200)}`);
+  console.log(`[rakuten-attachment] status=${res.status}${shop.isDefault ? "" : ` shopId=${shop.shopId}`} name=${name} size=${file.size} body=${text.slice(0, 200)}`);
 
   if (res.status !== 201) {
     return NextResponse.json(

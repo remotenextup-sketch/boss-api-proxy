@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireProxyApiKey } from "@/lib/proxyAuth";
+import { buildRmsEsaAuthHeader, checkInquiryShop, resolveRmsShop } from "@/lib/rmsShop";
 
 const RAKUTEN_BASE = "https://api.rms.rakuten.co.jp";
 const RAKUTEN_EP_REPLY = `${RAKUTEN_BASE}/es/1.0/inquirymng-api/inquiry/reply`;
@@ -23,16 +24,6 @@ const ALLOWED_RAKUTEN_DOMAINS = [
   "item.rakuten.co.jp",
 ];
 
-function buildEsaAuthHeader(): string {
-  const serviceSecret = process.env.RAKUTEN_SERVICE_SECRET?.trim();
-  const licenseKey = process.env.RAKUTEN_LICENSE_KEY?.trim();
-  if (!serviceSecret) throw new Error("RAKUTEN_SERVICE_SECRET is not set");
-  if (!licenseKey) throw new Error("RAKUTEN_LICENSE_KEY is not set");
-  return (
-    "ESA " +
-    Buffer.from(`${serviceSecret}:${licenseKey}`, "utf-8").toString("base64")
-  );
-}
 
 function isAllowedUrl(url: string): boolean {
   try {
@@ -84,7 +75,8 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { inquiryNumber, message, dryRun = false, complete = true, attachments } = body as {
+    const { inquiryNumber, message, dryRun = false, complete = true, attachments, shopId: requestedShopId } = body as {
+      shopId?: unknown;
       inquiryNumber?: string;
       message?: string;
       dryRun?: boolean;
@@ -105,14 +97,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // shopId は環境変数から取得（単一店舗運用）
-    const shopId = process.env.RAKUTEN_SHOP_ID?.trim();
+    // 店舗の指定（任意・本文の shopId）。指定なしは既定の店舗（RAKUTEN_SHOP_ID）で今までと同じ
+    const selected = resolveRmsShop(requestedShopId);
+    if (!selected.ok) return selected.response;
+    const shop = selected.shop;
+
+    // 楽天へ送る shopId は選んだ店舗のもの（既定の店舗は環境変数 RAKUTEN_SHOP_ID）
+    const shopId = shop.isDefault ? process.env.RAKUTEN_SHOP_ID?.trim() : shop.shopId;
     if (!shopId) {
       return NextResponse.json(
         { ok: false, reason: "RAKUTEN_SHOP_ID is not set" },
         { status: 500 }
       );
     }
+
+    // 問い合わせ番号の先頭 6 桁が選んだ店舗と違えば送らない（別の店舗のキーで返信しない）
+    const mismatch = checkInquiryShop(shop, inquiryNumber);
+    if (mismatch) return mismatch;
 
     const sanitized = sanitizeMessage(message);
 
@@ -133,7 +134,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const authHeader = buildEsaAuthHeader();
+    const authHeader = buildRmsEsaAuthHeader(shop);
 
     // Step 1: 楽天へ返信
     console.log(`[rakuten-reply] inquiryNumber=${inquiryNumber} shopId=${shopId} msgLen=${sanitized.length} attachments=${validAttachments.length}`)
