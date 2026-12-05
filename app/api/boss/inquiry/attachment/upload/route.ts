@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireProxyApiKey } from "@/lib/proxyAuth";
-import { buildRmsEsaAuthHeader, resolveRmsShop } from "@/lib/rmsShop";
+import { buildRmsEsaAuthHeader, resolveRmsShopFromValues } from "@/lib/rmsShop";
 
 // 問い合わせ返信に添付するファイルを楽天へ登録する。
 // 楽天側の制限（inquirymngapi.attachment.post）:
@@ -36,13 +36,12 @@ export async function POST(req: NextRequest) {
 
   let file: File | null = null;
   // 店舗の指定（任意・フォームの shopId=442956）。指定なしは既定の店舗で今までと同じ
-  let shopIdRaw: unknown = undefined;
+  let shopIdValues: unknown[] = [];
   try {
     const form = await req.formData();
     const value = form.get("file");
     if (value instanceof File) file = value;
-    const shopValue = form.get("shopId");
-    if (shopValue !== null) shopIdRaw = shopValue; // File が来た場合は invalid_shop になる
+    shopIdValues = form.getAll("shopId"); // File が来た場合・2 つ以上は invalid_shop になる
   } catch {
     return NextResponse.json(
       { ok: false, reason: "multipart/form-data で file を送ってください" },
@@ -54,7 +53,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, reason: "file is required" }, { status: 400 });
   }
 
-  const selected = resolveRmsShop(shopIdRaw);
+  const selected = resolveRmsShopFromValues(shopIdValues);
   if (!selected.ok) return selected.response;
   const shop = selected.shop;
 

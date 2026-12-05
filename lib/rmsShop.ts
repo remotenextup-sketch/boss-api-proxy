@@ -60,6 +60,15 @@ export function resolveRmsShop(raw: unknown): RmsShopResult {
   return { ok: true, shop: { isDefault: false, explicit: true, shopId, keys: { serviceSecret, licenseKey } } };
 }
 
+/**
+ * クエリ・フォームの値の一覧（getAll の結果）から店舗を選ぶ。
+ * 0 個は指定なし、1 個はその値、2 個以上（重複の指定）は 400 invalid_shop。
+ */
+export function resolveRmsShopFromValues(values: unknown[]): RmsShopResult {
+  if (values.length > 1) return { ok: false, response: badRequest("invalid_shop") };
+  return resolveRmsShop(values.length === 1 ? values[0] : undefined);
+}
+
 /** 選んだ店舗のライセンスキー（license/expiry のクエリ用）。既定の店舗は今までどおり RAKUTEN_LICENSE_KEY */
 export function rmsLicenseKey(shop: RmsShop): string {
   if (shop.keys) return shop.keys.licenseKey;
@@ -118,21 +127,25 @@ export function checkInquiryShop(shop: RmsShop, inquiryNumber: unknown): NextRes
 
 /**
  * 問い合わせ一覧の応答（data.list[]）が、選んだ店舗のものだけか数える。
- * 各問い合わせの shopId（無ければ問い合わせ番号の先頭 6 桁）で判定し、どちらも無いものは不一致に数える。
- * list が無い応答は 0 件として扱う。list が配列でなければ null（確かめられない）。
+ * 各問い合わせの shopId → inquiryNumber の先頭 6 桁 → inquiryNo の先頭 6 桁 の順で判定し、
+ * どれも無いものは不一致に数える。
+ * list が無い応答は totalCount が数値の 0 のときだけ 0 件として扱う（それ以外は確かめられないので null）。
+ * list が配列でなければ null（確かめられない）。
  */
 export function countForeignInquiries(data: unknown, shopId: string): { total: number; foreign: number } | null {
   if (!data || typeof data !== "object") return null;
-  const list = (data as { list?: unknown }).list;
-  if (list === undefined || list === null) return { total: 0, foreign: 0 };
+  const { list, totalCount } = data as { list?: unknown; totalCount?: unknown };
+  if (list === undefined || list === null) {
+    return totalCount === 0 ? { total: 0, foreign: 0 } : null;
+  }
   if (!Array.isArray(list)) return null;
   let foreign = 0;
   for (const item of list) {
-    const rec = (item && typeof item === "object" ? item : {}) as { shopId?: unknown; inquiryNumber?: unknown };
+    const rec = (item && typeof item === "object" ? item : {}) as { shopId?: unknown; inquiryNumber?: unknown; inquiryNo?: unknown };
     const itemShop =
       rec.shopId !== undefined && rec.shopId !== null && rec.shopId !== ""
         ? String(rec.shopId)
-        : inquiryShopPrefix(rec.inquiryNumber);
+        : inquiryShopPrefix(rec.inquiryNumber) ?? inquiryShopPrefix(rec.inquiryNo);
     if (itemShop !== shopId) foreign++;
   }
   return { total: list.length, foreign };

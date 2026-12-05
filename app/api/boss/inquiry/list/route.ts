@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireProxyApiKey } from "@/lib/proxyAuth";
-import { buildRmsEsaAuthHeader, countForeignInquiries, resolveRmsShop } from "@/lib/rmsShop";
+import { buildRmsEsaAuthHeader, countForeignInquiries, resolveRmsShopFromValues } from "@/lib/rmsShop";
 
 const RAKUTEN_BASE = "https://api.rms.rakuten.co.jp";
 const RAKUTEN_EP_INQUIRIES = `${RAKUTEN_BASE}/es/1.0/inquirymng-api/inquiries`;
@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied;
 
   // 店舗の指定（任意・?shopId=442956）。指定なしは既定の店舗で今までと同じ
-  const selected = resolveRmsShop(new URL(req.url).searchParams.get("shopId"));
+  const selected = resolveRmsShopFromValues(new URL(req.url).searchParams.getAll("shopId"));
   if (!selected.ok) return selected.response;
   const shop = selected.shop;
 

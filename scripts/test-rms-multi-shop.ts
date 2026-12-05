@@ -86,10 +86,10 @@ const get = (r: Routes, path: 'list' | 'attachment' | 'expiry', qs: string) => {
 }
 const reply = (r: Routes, body: unknown) =>
   capture((r.reply.POST(new NextRequest('http://localhost/api/boss/inquiry/reply', { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify(body) }))))
-const upload = (r: Routes, shopId?: string) => {
+const upload = (r: Routes, shopId?: string | string[]) => {
   const form = new FormData()
   form.append('file', new File([new Uint8Array([137, 80, 78, 71])], 'a.png', { type: 'image/png' }))
-  if (shopId !== undefined) form.append('shopId', shopId)
+  for (const v of shopId === undefined ? [] : Array.isArray(shopId) ? shopId : [shopId]) form.append('shopId', v)
   return capture((r.upload.POST(new NextRequest('http://localhost/api/boss/inquiry/attachment/upload', { method: 'POST', headers: H, body: form }))))
 }
 // アップロードの boundary は毎回変わるので、比べる前にそろえる
@@ -259,6 +259,29 @@ try {
     listData = { list: 'x' }
     assert.equal((await get(NEW, 'list', `?shopId=${BON.shop}`)).json.reason, 'unverifiable_response')
   })
+  await t('list が無いのに totalCount が 0 でない・数値でない応答は 502 unverifiable_response（指定なしは今までどおり返す）', async () => {
+    for (const d of [{ totalCount: 3 }, { totalCount: '0' }, { totalCount: null }, {}, { list: null, totalCount: 2 }]) {
+      listData = d
+      const r = await get(NEW, 'list', `?shopId=${BON.shop}`)
+      assert.equal(r.status, 502, JSON.stringify(d))
+      assert.equal(r.json.reason, 'unverifiable_response', JSON.stringify(d))
+      assert.ok(!r.text.includes('totalCount'), '一覧の中身を返さない')
+      const def = await get(NEW, 'list', '')
+      assert.deepEqual({ status: def.status, json: def.json }, { status: 200, json: { ok: true, data: d } })
+    }
+    listData = { list: null, totalCount: 0 }
+    assert.equal((await get(NEW, 'list', `?shopId=${BON.shop}`)).status, 200)
+  })
+  await t('shopId・inquiryNumber が無い件は inquiryNo の先頭 6 桁で判定し、3 つとも無ければ不一致', async () => {
+    listData = { totalCount: 2, list: [{ inquiryNo: `${BON.shop}-1` }, { inquiryNumber: `${BON.shop}-2` }] }
+    assert.equal((await get(NEW, 'list', `?shopId=${BON.shop}`)).status, 200)
+    listData = { totalCount: 1, list: [{ inquiryNo: `${DEF.shop}-1` }] }
+    assert.deepEqual((await get(NEW, 'list', `?shopId=${BON.shop}`)).json, { ok: false, reason: 'shop_mismatch_in_response', shopId: BON.shop, total: 1, foreign: 1 })
+    listData = { totalCount: 1, list: [{ inquiryNo: 'ABC-1' }] }
+    assert.equal((await get(NEW, 'list', `?shopId=${BON.shop}`)).json.reason, 'shop_mismatch_in_response')
+    listData = { totalCount: 1, list: [{ inquiryNumber: `${DEF.shop}-1`, inquiryNo: `${BON.shop}-1` }] }
+    assert.equal((await get(NEW, 'list', `?shopId=${BON.shop}`)).json.reason, 'shop_mismatch_in_response', 'inquiryNumber があれば inquiryNumber を優先')
+  })
   await t('shopId=既定の店舗 と明示したときも、別の店舗が混ざれば 502', async () => {
     listData = { list: [{ inquiryNumber: `${BON.shop}-1`, shopId: Number(BON.shop) }] }
     assert.equal((await get(NEW, 'list', `?shopId=${DEF.shop}`)).json.reason, 'shop_mismatch_in_response')
@@ -303,6 +326,21 @@ try {
     for (const s of [442956, '', true, ['442956'], { id: '442956' }]) {
       const r = await record(() => reply(NEW, { shopId: s, inquiryNumber: `${BON.shop}-1`, message: 'm' }))
       assert.equal(r.sent.length, 0); assert.equal((r.result as any).status, 400); assert.equal((r.result as any).json.reason, 'invalid_shop')
+    }
+  })
+  await t('shopId が 2 つ（クエリ・フォームの重複）は 400 invalid_shop・楽天へ行かない（同じ値の重複も）', async () => {
+    for (const [x, y] of [[BON.shop, BON.shop], [BON.shop, DEF.shop], [DEF.shop, DEF.shop]]) {
+      const calls: Array<() => Promise<any>> = [
+        () => get(NEW, 'list', `?shopId=${x}&shopId=${y}`),
+        () => get(NEW, 'attachment', `?path=p&label=l&shopId=${x}&shopId=${y}`),
+        () => get(NEW, 'expiry', `?shopId=${x}&shopId=${y}`),
+        () => upload(NEW, [x, y]),
+      ]
+      for (const c of calls) {
+        const r = await record(c)
+        assert.equal(r.sent.length, 0); assert.equal((r.result as any).status, 400)
+        assert.deepEqual((r.result as any).json, { ok: false, reason: 'invalid_shop' })
+      }
     }
   })
   await t('本文の shopId が null は指定なし（既定の店舗）として扱う', async () => {
