@@ -98,7 +98,11 @@ function normalize(s: Sent): Sent {
   const m = /boundary=(\S+)/.exec(ct)
   if (!m) return s
   const b = m[1]
-  return { ...s, headers: { ...s.headers, 'content-type': ct.replace(b, 'BOUNDARY') }, body: s.body?.split(b).join('BOUNDARY') ?? null }
+  // boundary の長さも毎回変わるので、content-length はそろえた後の本文の長さで比べる
+  const body = s.body?.split(b).join('BOUNDARY') ?? null
+  const headers: Record<string, string> = { ...s.headers, 'content-type': ct.replace(b, 'BOUNDARY') }
+  if ('content-length' in headers && body !== null) headers['content-length'] = String(Buffer.byteLength(body))
+  return { ...s, headers, body }
 }
 async function record(fn: () => Promise<unknown>) {
   sent = []
