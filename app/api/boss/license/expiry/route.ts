@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireProxyApiKey } from "@/lib/proxyAuth";
+import { buildRmsEsaAuthHeader, resolveRmsShopFromValues, rmsLicenseKey, type RmsShop } from "@/lib/rmsShop";
 
 // ライセンスキーの有効期限を取得する（LicenseManagementAPI: license.expiryDate.get）。
 // 問い合わせ管理APIを使うとライセンスキーの有効期限は90日で、
@@ -17,22 +18,12 @@ const RAKUTEN_BASE = "https://api.rms.rakuten.co.jp";
 // 他のパスは404、このパスのみ400が返り、licenseKey をクエリに付けると200になる。
 const EXPIRY_PATH = `${RAKUTEN_BASE}/es/1.0/license-management/license-key/expiry-date`;
 
-function candidateUrls(): string[] {
-  // licenseKey をクエリに付ける形で 200 が返ることを確認済み
-  const licenseKey = process.env.RAKUTEN_LICENSE_KEY?.trim() ?? "";
+function candidateUrls(shop: RmsShop): string[] {
+  // licenseKey をクエリに付ける形で 200 が返ることを確認済み（既定の店舗は RAKUTEN_LICENSE_KEY）
+  const licenseKey = rmsLicenseKey(shop);
   return [`${EXPIRY_PATH}?licenseKey=${encodeURIComponent(licenseKey)}`];
 }
 
-function buildEsaAuthHeader(): string {
-  const serviceSecret = process.env.RAKUTEN_SERVICE_SECRET?.trim();
-  const licenseKey = process.env.RAKUTEN_LICENSE_KEY?.trim();
-  if (!serviceSecret) throw new Error("RAKUTEN_SERVICE_SECRET is not set");
-  if (!licenseKey) throw new Error("RAKUTEN_LICENSE_KEY is not set");
-  return (
-    "ESA " +
-    Buffer.from(`${serviceSecret}:${licenseKey}`, "utf-8").toString("base64")
-  );
-}
 
 
 /** レスポンス構造が変わっても拾えるよう、日付らしき値を再帰的に探す */
@@ -66,8 +57,14 @@ export async function GET(req: NextRequest) {
   const denied = requireProxyApiKey(req);
   if (denied) return denied;
 
-  const configured = process.env.RAKUTEN_EP_LICENSE_EXPIRY?.trim();
-  const candidates = configured ? [configured] : candidateUrls();
+  // 店舗の指定（任意・?shopId=442956）。指定なしは既定の店舗で今までと同じ
+  const selected = resolveRmsShopFromValues(new URL(req.url).searchParams.getAll("shopId"));
+  if (!selected.ok) return selected.response;
+  const shop = selected.shop;
+
+  // RAKUTEN_EP_LICENSE_EXPIRY（手入力の URL）は既定の店舗だけに使う
+  const configured = shop.isDefault ? process.env.RAKUTEN_EP_LICENSE_EXPIRY?.trim() : undefined;
+  const candidates = configured ? [configured] : candidateUrls(shop);
   const tried: Array<{ url: string; status: number | string; detail?: string }> = [];
 
   let res: Response | null = null;
@@ -76,7 +73,7 @@ export async function GET(req: NextRequest) {
     try {
       const r = await fetch(url, {
         method: "GET",
-        headers: { Authorization: buildEsaAuthHeader(), Accept: "application/json" },
+        headers: { Authorization: buildRmsEsaAuthHeader(shop), Accept: "application/json" },
       });
       const bodyText = r.status === 200 ? '' : (await r.text()).slice(0, 160);
       // キーが含まれるURLはそのまま返さない

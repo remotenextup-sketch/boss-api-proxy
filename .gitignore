@@ -142,3 +142,6 @@ vite.config.ts.timestamp-*
 
 # macOS
 .DS_Store
+
+# テストで改修前の route を一時的に取り出す場所（scripts/test-rms-multi-shop.ts）
+.tmp-rms-baseline/

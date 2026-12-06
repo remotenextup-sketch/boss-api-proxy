@@ -3,29 +3,23 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireProxyApiKey } from "@/lib/proxyAuth";
+import { buildRmsEsaAuthHeader, countForeignInquiries, resolveRmsShopFromValues } from "@/lib/rmsShop";
 
 const RAKUTEN_BASE = "https://api.rms.rakuten.co.jp";
 const RAKUTEN_EP_INQUIRIES = `${RAKUTEN_BASE}/es/1.0/inquirymng-api/inquiries`;
-
-function buildEsaAuthHeader(): string {
-  const serviceSecret = process.env.RAKUTEN_SERVICE_SECRET?.trim();
-  const licenseKey = process.env.RAKUTEN_LICENSE_KEY?.trim();
-  if (!serviceSecret) throw new Error("RAKUTEN_SERVICE_SECRET is not set");
-  if (!licenseKey) throw new Error("RAKUTEN_LICENSE_KEY is not set");
-  return (
-    "ESA " +
-    Buffer.from(`${serviceSecret}:${licenseKey}`, "utf-8").toString("base64")
-  );
-}
-
 
 export async function GET(req: NextRequest) {
   const denied = requireProxyApiKey(req);
   if (denied) return denied;
 
+  // 店舗の指定（任意・?shopId=442956）。指定なしは既定の店舗で今までと同じ
+  const selected = resolveRmsShopFromValues(new URL(req.url).searchParams.getAll("shopId"));
+  if (!selected.ok) return selected.response;
+  const shop = selected.shop;
+
   let authHeader: string;
   try {
-    authHeader = buildEsaAuthHeader();
+    authHeader = buildRmsEsaAuthHeader(shop);
   } catch (e) {
     return NextResponse.json({ ok: false, reason: (e as Error).message }, { status: 500 });
   }
@@ -74,6 +68,25 @@ export async function GET(req: NextRequest) {
       { ok: false, reason: "invalid_json", detail: text.slice(0, 500) },
       { status: 502 }
     );
+  }
+
+  // 店舗を明示したときは、応答の問い合わせがすべてその店舗のものか確かめる。
+  // 別の店舗の問い合わせが 1 件でも混ざれば、取り違えを防ぐため一覧は返さない（除外して返すと取りこぼしに気づけないため）
+  if (shop.explicit && shop.shopId) {
+    const counted = countForeignInquiries(json, shop.shopId);
+    if (!counted || counted.foreign > 0) {
+      console.log(`[rakuten-list] shop_mismatch_in_response shopId=${shop.shopId} total=${counted?.total ?? "?"} foreign=${counted?.foreign ?? "?"}`);
+      return NextResponse.json(
+        {
+          ok: false,
+          reason: counted ? "shop_mismatch_in_response" : "unverifiable_response",
+          shopId: shop.shopId,
+          total: counted?.total ?? null,
+          foreign: counted?.foreign ?? null,
+        },
+        { status: 502 }
+      );
+    }
   }
 
   return NextResponse.json({ ok: true, data: json });

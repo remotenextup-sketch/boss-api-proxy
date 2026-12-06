@@ -3,19 +3,10 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireProxyApiKey } from "@/lib/proxyAuth";
+import { buildRmsEsaAuthHeader, resolveRmsShopFromValues } from "@/lib/rmsShop";
 
 const RAKUTEN_BASE = "https://api.rms.rakuten.co.jp";
 
-function buildEsaAuthHeader(): string {
-  const serviceSecret = process.env.RAKUTEN_SERVICE_SECRET?.trim();
-  const licenseKey = process.env.RAKUTEN_LICENSE_KEY?.trim();
-  if (!serviceSecret) throw new Error("RAKUTEN_SERVICE_SECRET is not set");
-  if (!licenseKey) throw new Error("RAKUTEN_LICENSE_KEY is not set");
-  return (
-    "ESA " +
-    Buffer.from(`${serviceSecret}:${licenseKey}`, "utf-8").toString("base64")
-  );
-}
 
 
 export async function GET(req: NextRequest) {
@@ -33,9 +24,13 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, reason: "label is required" }, { status: 400 });
   }
 
+  // 店舗の指定（任意・?shopId=442956）。指定なしは既定の店舗で今までと同じ
+  const selected = resolveRmsShopFromValues(searchParams.getAll("shopId"));
+  if (!selected.ok) return selected.response;
+
   let authHeader: string;
   try {
-    authHeader = buildEsaAuthHeader();
+    authHeader = buildRmsEsaAuthHeader(selected.shop);
   } catch (e) {
     return NextResponse.json({ ok: false, reason: (e as Error).message }, { status: 500 });
   }
